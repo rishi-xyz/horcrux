@@ -120,7 +120,7 @@ export default function AiPage() {
 
       <Alert variant="info">
         <AlertTitle>Advisory-only behavior</AlertTitle>
-        <AlertDescription>AI results are informational and may be unavailable/rate-limited. They never override deterministic audit <code>Warn</code>/<code>Block</code> decisions and never trigger new shard lifecycle/quarantine state.</AlertDescription>
+        <AlertDescription>AI results are informational and may be unavailable, rate-limited, or <code>skipped</code> when there is no access-log history to analyze yet. They never override deterministic audit <code>Warn</code>/<code>Block</code> decisions and never trigger new shard lifecycle/quarantine state.</AlertDescription>
       </Alert>
     </div>
   );

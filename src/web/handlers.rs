@@ -315,6 +315,24 @@ async fn run_ai_check(entries: Vec<Entry>, model_override: Option<String>) -> Ai
         .or_else(|| std::env::var("HORCRUX_AI_MODEL").ok())
         .or_else(|| read_json_file::<WebState>(&web_state_path()).ai_model)
         .unwrap_or_else(|| horcrux::ai_anomaly::DEFAULT_MODEL.to_string());
+    if entries.is_empty() {
+        return AiEventRecord {
+            id,
+            ts,
+            ts_utc: horcrux::audit::format_utc(ts),
+            action: "ai_check".into(),
+            derived: "ai_skipped".into(),
+            status: "skipped".into(),
+            summary: Some(
+                "No access-log entries to analyze yet (advisory check skipped). Perform an audited action or run after sign/reconstruct attempts."
+                    .into(),
+            ),
+            model: Some(model),
+            severity: Some("info".into()),
+            deterministic: None,
+            details: None,
+        };
+    }
     let api_key = std::env::var("OPENROUTER_API_KEY").ok().or_else(|| {
         dotenvy::from_path_iter(dotenv_path()).ok().and_then(|it| {
             it.filter_map(|r| r.ok())
@@ -343,19 +361,34 @@ async fn run_ai_check(entries: Vec<Entry>, model_override: Option<String>) -> Ai
         entries
     };
     match horcrux::ai_anomaly::check(&tail, &api_key, Some(&model)).await {
-        Ok(v) => AiEventRecord {
-            id,
-            ts,
-            ts_utc: horcrux::audit::format_utc(ts),
-            action: "ai_check".into(),
-            derived: if v.anomaly { "ai_anomaly" } else { "ai_clear" }.into(),
-            status: if v.anomaly { "anomaly" } else { "ok" }.into(),
-            summary: Some(v.summary),
-            model: Some(v.model),
-            severity: Some(if v.anomaly { "warn" } else { "info" }.into()),
-            deterministic: None,
-            details: None,
-        },
+        Ok(v) => {
+            let no_history = v.summary.to_lowercase().contains("no access-log history");
+            AiEventRecord {
+                id,
+                ts,
+                ts_utc: horcrux::audit::format_utc(ts),
+                action: "ai_check".into(),
+                derived: if no_history {
+                    "ai_skipped".into()
+                } else if v.anomaly {
+                    "ai_anomaly".into()
+                } else {
+                    "ai_clear".into()
+                },
+                status: if no_history {
+                    "skipped".into()
+                } else if v.anomaly {
+                    "anomaly".into()
+                } else {
+                    "ok".into()
+                },
+                summary: Some(v.summary),
+                model: Some(v.model),
+                severity: Some(if v.anomaly { "warn" } else { "info" }.into()),
+                deterministic: None,
+                details: None,
+            }
+        }
         Err(e) => AiEventRecord {
             id,
             ts,
@@ -442,7 +475,8 @@ pub async fn status() -> Result<Json<Value>, ApiError> {
 }
 
 pub async fn log(Query(q): Query<LogQuery>) -> Result<Json<Value>, ApiError> {
-    let log = AccessLog::open(horcrux::audit::resolve_log_path(None));
+    let log_path = horcrux::audit::resolve_log_path(None);
+    let log = AccessLog::open(&log_path);
     let entries = match q.tail {
         Some(n) => log.tail(n)?,
         None => log.read_all()?,
@@ -450,7 +484,9 @@ pub async fn log(Query(q): Query<LogQuery>) -> Result<Json<Value>, ApiError> {
     let items: Vec<Value> = entries.iter().map(|e| json!({
         "ts": e.ts, "ts_utc": horcrux::audit::format_utc(e.ts), "attempt": e.attempt, "shard_id": e.shard_id, "kind": entry_kind_str(e.kind),
     })).collect();
-    Ok(Json(json!({ "entries": items })))
+    Ok(Json(
+        json!({ "entries": items, "path": log_path.display().to_string() }),
+    ))
 }
 
 // ----------------------------- verify -------------------------------------
@@ -877,6 +913,8 @@ async fn sign_solana(
     })
     .await
     .map_err(join_err)??;
+    let _ = AccessLog::open(horcrux::audit::resolve_log_path(None))
+        .append(&Entry::signed(now_ms(), attempt));
     let mut result = json!({ "chain":"solana", "from": signed.from().to_string(), "signature": signed.signature().to_string(), "raw_base58": signed.raw_base58(), "warnings": warnings });
     if req.broadcast {
         let c = chain_client.expect("broadcast implies chain client");
@@ -940,6 +978,8 @@ async fn sign_bitcoin(
     })
     .await
     .map_err(join_err)??;
+    let _ = AccessLog::open(horcrux::audit::resolve_log_path(None))
+        .append(&Entry::signed(now_ms(), attempt));
     let mut result = json!({ "chain":"bitcoin", "from": signed.sender().to_string(), "signature": hex::encode(signed.signature()), "raw_hex": signed.raw_hex(), "txid": signed.txid().to_string(), "fee_sat": signed.fee_sat(), "change_sat": signed.change_sat(), "warnings": warnings });
     if req.broadcast {
         let rpc_url = req
@@ -1009,6 +1049,8 @@ async fn sign_cosmos(
     })
     .await
     .map_err(join_err)??;
+    let _ = AccessLog::open(horcrux::audit::resolve_log_path(None))
+        .append(&Entry::signed(now_ms(), attempt));
     let mut result = json!({ "chain":"cosmos", "from": signed.from().to_string(), "raw_hex": signed.raw_hex(), "warnings": warnings });
     if req.broadcast {
         match horcrux::cosmos::broadcast(&rpc_url, &signed).await {

@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 
 export default function AccessLogPage() {
   const [entries, setEntries] = useState<LogEntry[]>([]);
+  const [logPath, setLogPath] = useState<string | null>(null);
   const [tail, setTail] = useState("200");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -18,8 +19,9 @@ export default function AccessLogPage() {
     setLoading(true); setError(null);
     try {
       const q = tail ? `?tail=${encodeURIComponent(tail)}` : "";
-      const res = await api.get<{ entries: LogEntry[] }>(`/log${q}`);
+      const res = await api.get<{ entries: LogEntry[]; path?: string }>(`/log${q}`);
       setEntries(res.entries || []);
+      setLogPath(res.path || null);
     } catch (e: any) { setError(e?.message || "Failed to load access log"); }
     finally { setLoading(false); }
   };
@@ -41,7 +43,14 @@ export default function AccessLogPage() {
       </div>
       <Card>
         <CardHeader className="flex-row items-end justify-between gap-4">
-          <div><CardTitle>Entries</CardTitle><CardDescription>Read from the local audit log on this machine.</CardDescription></div>
+          <div>
+            <CardTitle>Entries</CardTitle>
+            <CardDescription>
+              Read from the local audit log on this machine.
+              {logPath ? <span className="block mt-1 font-mono text-xs break-all">File: {logPath}</span> : null}
+            </CardDescription>
+            <div className="text-xs text-faint mt-1">This log records shard decrypt attempts, preflight blocks, and successful signs (SSS/MPC). Actions like init, verify, or wallet profile changes are not audit-log entries.</div>
+          </div>
           <div className="flex items-center gap-2">
             <Input className="w-28" value={tail} onChange={(e) => setTail(e.target.value)} placeholder="tail" />
             <Button variant="outline" size="sm" onClick={load} disabled={loading}>{loading ? "Loading…" : "Refresh"}</Button>
@@ -61,7 +70,7 @@ export default function AccessLogPage() {
                 </tr>
               </thead>
               <tbody>
-                {entries.length === 0 && <tr><td colSpan={5} className="px-3 py-6 text-center text-faint">No entries.</td></tr>}
+                {entries.length === 0 && <tr><td colSpan={5} className="px-3 py-6 text-center text-faint">No entries yet. Run an audited action (e.g. sign, reconstruct, MPC sign) and refresh. Wrong passwords/blocked preflights also create entries.</td></tr>}
                 {entries.slice().reverse().map((e, i) => (
                   <tr key={i} className="border-t border-border">
                     <td className="px-3 py-2 text-muted whitespace-nowrap">{e.ts_utc || new Date(e.ts).toLocaleString()}</td>
